@@ -1,0 +1,1 @@
+Removed the Google Analytics telemetry from this fork. The analytics module (GA4 Measurement Protocol reporting plus the public-IP geolocation lookup) was gutted into no-op stubs that keep their export signatures, so no usage data, machine info, or public IP leaves the machine. Local renderer error logging (to a local log file only) is preserved.

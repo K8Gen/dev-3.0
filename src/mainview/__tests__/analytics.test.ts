@@ -21,161 +21,56 @@ vi.mock("../rpc", () => ({
 	},
 }));
 
-// Stub localStorage
-const store: Record<string, string> = {};
-Object.defineProperty(globalThis, "localStorage", {
-	value: {
-		getItem: (key: string) => store[key] ?? null,
-		setItem: (key: string, value: string) => { store[key] = value; },
-		removeItem: (key: string) => { delete store[key]; },
-	},
-	writable: true,
-});
-
-// Stub navigator
-Object.defineProperty(globalThis, "navigator", {
-	value: { userAgent: "test", language: "en", platform: "test" },
-	writable: true,
-});
-
-// Stub screen
-Object.defineProperty(globalThis, "screen", {
-	value: { width: 1920, height: 1080 },
-	writable: true,
-});
-
-// Stub crypto
-Object.defineProperty(globalThis, "crypto", {
-	value: { randomUUID: () => "test-uuid-1234" },
-	writable: true,
-});
-
-// Stub fetch
+// Spy on fetch — telemetry is removed in this fork, so it must NEVER be called.
 globalThis.fetch = vi.fn().mockResolvedValue(undefined) as unknown as typeof fetch;
 
-import { initAnalytics, destroyAnalytics, trackAgentLaunched, registerAgents, agentNameFromId, trackEvent } from "../analytics";
+import {
+	initAnalytics,
+	destroyAnalytics,
+	trackAgentLaunched,
+	trackEvent,
+	trackPageView,
+	registerAgents,
+	agentNameFromId,
+} from "../analytics";
 import type { CodingAgent } from "../../shared/types";
 
-const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
+const fetchMock = () => fetch as unknown as ReturnType<typeof vi.fn>;
 
-describe("initAnalytics", () => {
+describe("no telemetry (fork/K8Gen-Dev)", () => {
 	beforeEach(() => {
-		vi.useFakeTimers();
-		// Clear localStorage entries
-		for (const key of Object.keys(store)) delete store[key];
-		destroyAnalytics();
-	});
-
-	afterEach(() => {
-		destroyAnalytics();
-		vi.useRealTimers();
-	});
-
-	it("calling initAnalytics twice does not stack duplicate heartbeat intervals", () => {
-		const clearSpy = vi.spyOn(globalThis, "clearInterval");
-
+		fetchMock().mockClear();
 		initAnalytics("1.0.0");
-		initAnalytics("1.0.0"); // second call should clear the first interval
-
-		// clearInterval should have been called once (to clear the first interval)
-		expect(clearSpy).toHaveBeenCalledTimes(1);
-
-		// Advance past one heartbeat period — only one heartbeat event should fire
-		const fetchCalls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
-		vi.advanceTimersByTime(10 * 60 * 1000 + 100);
-		const heartbeatCalls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length - fetchCalls;
-		// Exactly 1 heartbeat (not 2 from stacked intervals)
-		expect(heartbeatCalls).toBe(1);
-
-		clearSpy.mockRestore();
-	});
-
-	it("destroyAnalytics stops heartbeat interval", () => {
-		initAnalytics("1.0.0");
-		destroyAnalytics();
-
-		const fetchCalls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
-		vi.advanceTimersByTime(10 * 60 * 1000 + 100);
-		const heartbeatCalls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length - fetchCalls;
-		expect(heartbeatCalls).toBe(0);
-	});
-});
-
-describe("trackAgentLaunched", () => {
-	const AGENTS: CodingAgent[] = [
-		{
-			id: "builtin-claude",
-			name: "Claude",
-			baseCommand: "claude",
-			isDefault: true,
-			configurations: [
-				{ id: "claude-auto", name: "Auto (Opus)", model: "claude-opus", permissionMode: "auto" },
-				{ id: "claude-bypass", name: "Bypass (Sonnet)", model: "sonnet", permissionMode: "bypassPermissions" },
-			],
-			defaultConfigId: "claude-auto",
-		},
-		{
-			id: "user-custom-1",
-			name: "My Custom CLI",
-			baseCommand: "mycli",
-			configurations: [{ id: "custom-cfg", name: "Default" }],
-			defaultConfigId: "custom-cfg",
-		},
-	];
-
-	let fetchMock: ReturnType<typeof vi.fn>;
-
-	beforeEach(() => {
-		vi.useRealTimers();
-		for (const key of Object.keys(store)) delete store[key];
-		destroyAnalytics();
-		initAnalytics("1.0.0");
-		fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
-		fetchMock.mockClear();
 	});
 
 	afterEach(() => {
 		destroyAnalytics();
 	});
 
-	function lastEventParams() {
-		const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-		expect(body.events[0].name).toBe("agent_launched");
-		return body.events[0].params;
-	}
-
-	it("emits agent name + permission mode for an explicit selection", () => {
-		trackAgentLaunched(AGENTS, "builtin-claude", "claude-bypass");
-		const p = lastEventParams();
-		expect(p).toMatchObject({
-			agent_name: "Claude",
-			permission_mode: "bypassPermissions",
-		});
+	it("initAnalytics performs no network request", () => {
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it("resolves the default agent + config when agentId/configId are null", () => {
-		trackAgentLaunched(AGENTS, null, null);
-		const p = lastEventParams();
-		expect(p.agent_name).toBe("Claude");
-		expect(p.permission_mode).toBe("auto");
+	it("trackEvent is a no-op and never calls fetch", () => {
+		trackEvent("task_created", { source: "test" });
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it("defaults the permission mode when the config has none", () => {
-		trackAgentLaunched(AGENTS, "user-custom-1", "custom-cfg");
-		const p = lastEventParams();
-		expect(p.agent_name).toBe("My Custom CLI");
-		expect(p.permission_mode).toBe("default");
+	it("trackPageView is a no-op and never calls fetch", () => {
+		trackPageView("dashboard");
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it("falls back to unknown when the agent list is empty", () => {
-		trackAgentLaunched([], "builtin-claude", "claude-auto");
-		const p = lastEventParams();
-		expect(p.agent_name).toBe("unknown");
-		expect(p.permission_mode).toBe("default");
+	it("trackAgentLaunched is a no-op and never calls fetch", () => {
+		const agents: CodingAgent[] = [
+			{ id: "builtin-claude", name: "Claude", baseCommand: "claude", configurations: [] },
+		];
+		trackAgentLaunched(agents, "builtin-claude", null);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 });
 
-describe("registerAgents / agentNameFromId", () => {
+describe("registerAgents / agentNameFromId (pure helpers, preserved)", () => {
 	it("resolves a registered agent's display name by id", () => {
 		registerAgents([
 			{ id: "builtin-claude", name: "Claude", baseCommand: "claude", configurations: [] },
@@ -192,145 +87,67 @@ describe("registerAgents / agentNameFromId", () => {
 	});
 });
 
-describe("ip_override (geolocation)", () => {
-	let fetchMock: ReturnType<typeof vi.fn>;
-
-	beforeEach(() => {
-		vi.useRealTimers();
-		for (const key of Object.keys(store)) delete store[key];
-		destroyAnalytics();
-		fetchMock = fetch as unknown as ReturnType<typeof vi.fn>;
-		fetchMock.mockReset();
-		fetchMock.mockImplementation((url: string) =>
-			typeof url === "string" && url.includes("ipify")
-				? Promise.resolve({ json: () => Promise.resolve({ ip: "203.0.113.7" }) })
-				: Promise.resolve(undefined),
-		);
-	});
-
-	afterEach(() => {
-		destroyAnalytics();
-		fetchMock.mockReset();
-		fetchMock.mockResolvedValue(undefined);
-	});
-
-	it("adds ip_override to the GA payload once the public IP resolves", async () => {
-		initAnalytics("1.0.0");
-		await flushMicrotasks();
-		fetchMock.mockClear();
-
-		trackEvent("ping");
-		const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-		expect(body.ip_override).toBe("203.0.113.7");
-	});
-
-	it("caches the resolved IP and skips the lookup on the next launch", async () => {
-		initAnalytics("1.0.0");
-		await flushMicrotasks();
-
-		const ipifyCalls = () =>
-			fetchMock.mock.calls.filter((c) => typeof c[0] === "string" && c[0].includes("ipify")).length;
-		expect(ipifyCalls()).toBe(1);
-
-		destroyAnalytics();
-		initAnalytics("1.0.0"); // cache is fresh → no second ipify request
-		await flushMicrotasks();
-		expect(ipifyCalls()).toBe(1);
-	});
-
-	it("omits ip_override when the lookup fails (best-effort)", async () => {
-		fetchMock.mockReset();
-		fetchMock.mockResolvedValue(undefined); // ipify resolves to undefined → json() throws
-		initAnalytics("1.0.0");
-		await flushMicrotasks();
-		fetchMock.mockClear();
-
-		trackEvent("ping");
-		const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-		expect(body.ip_override).toBeUndefined();
-	});
-});
-
-describe("unhandledrejection handler", () => {
+describe("local error logging (preserved — no network)", () => {
 	let logRendererError: ReturnType<typeof vi.fn>;
 
 	beforeEach(async () => {
-		vi.useRealTimers();
-		for (const key of Object.keys(store)) delete store[key];
-		destroyAnalytics();
 		const rpcMod = await import("../rpc");
 		logRendererError = rpcMod.api.request.logRendererError as ReturnType<typeof vi.fn>;
 		logRendererError.mockClear();
-		(fetch as unknown as ReturnType<typeof vi.fn>).mockClear();
-		initAnalytics("1.0.0");
+		fetchMock().mockClear();
+		initAnalytics("1.0.0"); // idempotent — registers the global listeners once
 	});
 
 	afterEach(() => {
 		destroyAnalytics();
 	});
 
-	it("tracks RPC timeout as app_exception in GA", () => {
-		(fetch as unknown as ReturnType<typeof vi.fn>).mockClear();
+	it("global 'error' events are logged locally and never hit the network", () => {
+		const evt: any = new Event("error");
+		evt.message = "boom";
+		evt.filename = "views://mainview/assets/index-abc123.js";
+		evt.lineno = 42;
+		evt.colno = 7;
+		window.dispatchEvent(evt);
 
+		expect(logRendererError).toHaveBeenCalledWith(
+			expect.objectContaining({
+				description: expect.stringContaining("boom"),
+				source: "error",
+			}),
+		);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("'unhandledrejection' (Error reason) is logged locally and never hits the network", () => {
 		const event = new PromiseRejectionEvent("unhandledrejection", {
 			reason: new Error('RPC "getBranchStatus" timed out (120 000 ms)'),
 			promise: Promise.resolve(),
 		});
-
-		window.dispatchEvent(event);
-
-		expect(fetch).toHaveBeenCalledTimes(1);
-		const body = JSON.parse((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
-		expect(body.events[0].name).toBe("app_exception");
-		expect(body.events[0].params.error_message).toContain("getBranchStatus");
-		expect(body.events[0].params.error_message).toContain("timed out");
-	});
-
-	it("logs RPC timeout to backend", () => {
-		const event = new PromiseRejectionEvent("unhandledrejection", {
-			reason: new Error('RPC "showConfirm" timed out (120 000 ms)'),
-			promise: Promise.resolve(),
-		});
-
 		window.dispatchEvent(event);
 
 		expect(logRendererError).toHaveBeenCalledWith(
 			expect.objectContaining({
-				description: expect.stringContaining("showConfirm"),
+				description: expect.stringContaining("getBranchStatus"),
 				source: "unhandledrejection",
 			}),
 		);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it("tracks non-timeout rejections as app_exception", () => {
-		(fetch as unknown as ReturnType<typeof vi.fn>).mockClear();
-
-		const event = new PromiseRejectionEvent("unhandledrejection", {
-			reason: new Error("Something else broke"),
-			promise: Promise.resolve(),
-		});
-
-		window.dispatchEvent(event);
-
-		expect(fetch).toHaveBeenCalledTimes(1);
-		const body = JSON.parse((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
-		expect(body.events[0].name).toBe("app_exception");
-		expect(body.events[0].params.error_message).toContain("Something else broke");
-	});
-
-	it("handles non-Error reason (string)", () => {
-		(fetch as unknown as ReturnType<typeof vi.fn>).mockClear();
-
+	it("'unhandledrejection' (non-Error string reason) is logged locally and never hits the network", () => {
 		const event = new PromiseRejectionEvent("unhandledrejection", {
 			reason: "some string error",
 			promise: Promise.resolve(),
 		});
-
 		window.dispatchEvent(event);
 
-		expect(fetch).toHaveBeenCalledTimes(1);
-		const body = JSON.parse((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
-		expect(body.events[0].params.error_message).toContain("some string error");
-		expect(body.events[0].params.stack_line).toContain("no stack");
+		expect(logRendererError).toHaveBeenCalledWith(
+			expect.objectContaining({
+				description: expect.stringContaining("some string error"),
+				source: "unhandledrejection",
+			}),
+		);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 });
